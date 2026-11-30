@@ -11,12 +11,13 @@ import json
 import os
 import re
 import shlex
+import shutil
 import stat
 import sys
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Sequence
 
 
 class StartError(Exception):
@@ -166,6 +167,47 @@ def token_file(workspace: Workspace) -> Optional[Path]:
     return workspace.folder / TOKEN_FILE
 
 
+# The coordination session's model and effort (#91): `{"model": ..., "effort": ...}`, each key optional. The IDE ships
+# this file and copies it into the folder of a workspace made from the IDE, once, when that workspace appears; a later
+# change to a workspace's copy holds for that workspace alone, and the IDE does not track it.
+COORDINATION_FILE = "coordination.json"
+SHIPPED_COORDINATION = Path(__file__).parent / COORDINATION_FILE
+EFFORTS = ("low", "medium", "high", "xhigh", "max")  # claude --effort
+
+
+def copy_coordination(folder: Path) -> None:
+    """Copy the IDE's coordination.json into the workspace folder `folder`."""
+    shutil.copyfile(SHIPPED_COORDINATION, folder / COORDINATION_FILE)
+
+
+def coordination_flags(folder: Optional[Path]) -> List[str]:
+    """The `claude` flags for the model and effort the workspace in `folder` sets in its coordination.json, in that
+    order; none when it has no such file or the file sets neither. A file that cannot be used raises StartError."""
+    if folder is None:
+        return []
+    path = folder / COORDINATION_FILE
+    try:
+        values = json.loads(path.read_text())
+    except FileNotFoundError:
+        return []
+    except (OSError, UnicodeDecodeError, ValueError) as e:
+        raise StartError(f"{path}: cannot be read as JSON") from e
+    if not isinstance(values, dict):
+        raise StartError(f"{path}: not a JSON object")
+    flags: List[str] = []
+    for key in ("model", "effort"):
+        value = values.get(key)
+        if value is None:
+            continue
+        # One word of printable characters: typed into the shell, it reaches claude as it is (#85).
+        if not isinstance(value, str) or not re.fullmatch(r"\S+", value) or not value.isprintable():
+            raise StartError(f"{path}: {key} is not one word of printable characters")
+        if key == "effort" and value not in EFFORTS:
+            raise StartError(f"{path}: effort {value} is not one of {' '.join(EFFORTS)}")
+        flags += [f"--{key}", value]
+    return flags
+
+
 def find_workspace_entry(base: Path, repository: str) -> Workspace:
     """The workspace in `base` whose repo.json has `repository` as its github value."""
     found = [w for w in list_workspaces(base) if w.github == repository]
@@ -210,13 +252,14 @@ def clone_path(coordinator: str) -> Path:
 
 
 async def open_coordination(coordinator: str, name: str, text: str, token: Optional[Path] = None,
-                            detached: bool = False) -> str:
+                            detached: bool = False, flags: Sequence[str] = ()) -> str:
     """Open a tmux window named `name` with a shell in the coordinator clone, start Claude Code there with
     `text` as its first prompt, each whitespace character in it as a plain space and its other non-printable
     characters dropped, and return the new pane's id. tmux moves to the new window, unless `detached`, which
     leaves the current window as it is (#86).
     With `token` (a workspace's gh-token), Claude Code starts with that token as GH_TOKEN: the typed line reads
     the file, as the coordinator's tools/launch.sh does, so the token is neither typed nor in tmux's arguments.
+    `flags` (coordination_flags) come before the first prompt, each one quoted word (#91).
     Claude Code starts with a session id made here and kept on the pane (SESSION_ID_OPTION); when it cannot be
     kept, the window is closed and nothing is typed (#86)."""
     if not os.environ.get("TMUX"):
@@ -236,7 +279,7 @@ async def open_coordination(coordinator: str, name: str, text: str, token: Optio
             pass  # the start fails with set-option's message either way (#86)
         raise
     # As the coordinator's tmux terminal types a line: literal keys, then Enter; printable characters only (#85).
-    line = f"claude --session-id {session_id} {shlex.quote(printable(text))}"
+    line = " ".join(["claude", "--session-id", session_id, *map(shlex.quote, flags), shlex.quote(printable(text))])
     if token is not None:
         line = f"GH_TOKEN=$(cat {shlex.quote(str(token))}) {line}"
     await run("tmux", "send-keys", "-t", pane, "-l", "--", line)
@@ -262,16 +305,19 @@ async def coordinator_workspace_entry(coordinator: str, repository: str) -> Work
 async def start_run(coordinator: str, repository: str, issue: int, instructions: str = "",
                     detached: bool = False) -> str:
     """Open a coordination session for `issue` of `repository`, with its workspace's token when it has one and
-    `instructions` after the first prompt; returns its pane id. Nothing is opened when the workspace's gh-token
-    cannot be used. The line is typed into tmux's default shell, which must be a POSIX shell: the prompt is one
-    word quoted by shlex.quote. With `detached`, the operator's tmux window stays current (#86)."""
+    `instructions` after the first prompt, on the model and effort its coordination.json sets (#91); returns its
+    pane id. Nothing is opened when the workspace's gh-token or coordination.json cannot be used. The line is typed
+    into tmux's default shell, which must be a POSIX shell: the prompt is one word quoted by shlex.quote. With
+    `detached`, the operator's tmux window stays current (#86)."""
     workspace = await coordinator_workspace_entry(coordinator, repository)
     try:
         token = token_file(workspace)
     except TokenError as e:
         raise StartError(str(e)) from e
+    flags = coordination_flags(workspace.folder)
     return await open_coordination(coordinator, window_name(workspace.name, issue),
-                                   instruction(workspace.name, issue, instructions), token, detached=detached)
+                                   instruction(workspace.name, issue, instructions), token, detached=detached,
+                                   flags=flags)
 
 
 # Adding a workspace: the operator gives the repository; the coordination session asks for the rest (the clone, the

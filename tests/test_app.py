@@ -1104,6 +1104,7 @@ import tempfile
 
 from autoflow_ide.app import RUN_MARK
 from autoflow_ide.start import Workspace as WorkspaceEntry
+from autoflow_ide.start import SHIPPED_COORDINATION
 
 EVERY = [WorkspaceEntry("autoflow-coordinator", "Munsik-Park/autoflow-coordinator", "~/c", "main"),
          WorkspaceEntry("autoflow-sandbox", "Munsik-Park/autoflow-sandbox", "~/s", "main"),
@@ -1671,10 +1672,18 @@ async def test_w_asks_a_coordination_session_for_a_workspace_and_shows_it_unfold
         await pilot.press("w", *"https://github.com/Munsik-Park/new", "enter")
         await settle(app, pilot)
         assert created[1] == ("/c", "https://github.com/Munsik-Park/new")       # the address as typed
-        workspaces.append(WorkspaceEntry("new", "Munsik-Park/new", "~/n", "main"))   # the session wrote it
+        folder = Path(tempfile.mkdtemp()) / "new"
+        folder.mkdir()
+        workspaces.append(WorkspaceEntry("new", "Munsik-Park/new", "~/n", "main", folder=folder))  # the session wrote it
         await pilot.press("r")
         await settle(app, pilot)
         assert "Munsik-Park/new" not in app.folded and app.creating == {}
+        # It gets the IDE's coordination.json, once (#91); the workspaces not made from here get none.
+        assert (folder / "coordination.json").read_bytes() == SHIPPED_COORDINATION.read_bytes()
+        (folder / "coordination.json").write_text('{"effort": "high"}')
+        await pilot.press("r")
+        await settle(app, pilot)
+        assert (folder / "coordination.json").read_text() == '{"effort": "high"}'
         assert json.loads(state.read_text())["recent"][0] == "new"
         assert "Munsik-Park/new#1" in keys(app.query_one("#issues", DataTable))
 

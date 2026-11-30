@@ -25,7 +25,7 @@ autoflow-ide = "autoflow_ide.app:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-autoflow_ide = ["*.tcss", "web/*.html", "web/*.js", "web/*.css", "web/xterm/*"]
+autoflow_ide = ["*.tcss", "coordination.json", "web/*.html", "web/*.js", "web/*.css", "web/xterm/*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

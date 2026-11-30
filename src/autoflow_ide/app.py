@@ -27,8 +27,8 @@ from autoflow_ide.runs import RunSourceError, coordinator_runs, version_notice
 from autoflow_ide.screens import waiting
 from autoflow_ide.sessions import CoordinationSession, sessions_of
 from autoflow_ide.start import (Setting, StartError, TokenError, Workspace, coordinator_base, coordinator_workspace,
-                               coordinator_workspace_entry, coordinator_workspaces, create_workspace, printable, read_token,
-                               repository_of, setting_source, start_run)
+                               coordinator_workspace_entry, coordinator_workspaces, copy_coordination, create_workspace,
+                               printable, read_token, repository_of, setting_source, start_run)
 from autoflow_ide.state import chosen, read_recent, state_path, write_recent
 from autoflow_ide.tables import ColumnSpec, fill, flex_width
 from autoflow_ide.version import ide_version
@@ -711,6 +711,7 @@ class IdeApp(App):
             for group in groups:
                 if self.creating.pop(group.repository, None) is not None:
                     self.remember(group.name, True)  # made from here: it opens unfolded
+                    self.give_coordination(group)
             for group in groups:
                 # A workspace seen for the first time opens unfolded when it has a run or was chosen recently.
                 if group.repository not in known and group.name not in self.recent and not any(
@@ -1339,6 +1340,16 @@ class IdeApp(App):
             return
         self.creating[repository] = pane
         self.set_message("workspace", f"workspace for {repository}: coordination session in {pane}")
+
+    def give_coordination(self, group: Group) -> None:
+        """Give a workspace made from here the IDE's coordination.json, once, as it appears (#91)."""
+        folder = group.workspace.folder if group.workspace is not None else None
+        if folder is None:
+            return
+        try:
+            copy_coordination(folder)
+        except OSError as e:
+            self.set_message("workspace", f"workspace {group.name}: coordination.json not copied: {e.strerror or e}")
 
     async def focus_creating(self, repository: str) -> None:
         pane = self.creating[repository]
