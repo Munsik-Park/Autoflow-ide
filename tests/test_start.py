@@ -5,7 +5,8 @@ import stat
 
 import pytest
 
-from autoflow_ide.start import (Setting, StartError, TokenError, Workspace, coordinator_base, coordinator_workspaces,
+from autoflow_ide.start import (SHIPPED_COORDINATION, Setting, StartError, TokenError, Workspace, coordinator_base,
+                                coordinator_workspaces, copy_coordination,
                                 create_workspace, repository_of, workspace_instruction, find_workspace, find_workspace_entry, instruction, list_workspaces, open_coordination,
                                 parse_config, read_token, setting_source, start_run, workspace_base)
 
@@ -431,3 +432,65 @@ async def test_start_run_drops_control_characters_from_the_instructions(tmp_path
     assert words[:2] == ["claude", "--session-id"] and re.fullmatch(UUID, words[2])
     assert words[3:] == ["Workspace autoflow-sandbox, issue #4. " + kept]
 
+
+
+# The coordination session's model and effort, from the workspace's coordination.json (#91).
+
+def test_the_ide_ships_a_coordination_json_with_a_model_and_an_effort(tmp_path):
+    assert json.loads(SHIPPED_COORDINATION.read_text()) == {"model": "claude-opus-5-5", "effort": "medium"}
+    copy_coordination(tmp_path)
+    assert (tmp_path / "coordination.json").read_bytes() == SHIPPED_COORDINATION.read_bytes()
+
+
+@pytest.mark.parametrize("values, flags", [
+    ({"model": "claude-opus-5-5", "effort": "medium"}, ["--model", "claude-opus-5-5", "--effort", "medium"]),
+    ({"effort": "medium", "model": "claude-opus-5-5"}, ["--model", "claude-opus-5-5", "--effort", "medium"]),
+    ({"model": "opus"}, ["--model", "opus"]),
+    ({"effort": "max"}, ["--effort", "max"]),
+    ({}, []),
+])
+async def test_start_run_on_the_model_and_effort_the_workspace_sets(tmp_path, monkeypatch, values, flags):
+    base = tmp_path / "base"
+    workspace(base, "autoflow-sandbox", "Munsik-Park/autoflow-sandbox")
+    (base / "autoflow-sandbox" / "coordination.json").write_text(json.dumps(values))
+    clone = coordinator_clone(tmp_path, base)
+    log = fake_tmux_args(tmp_path, monkeypatch)
+    await start_run(clone, "Munsik-Park/autoflow-sandbox", 4, "focus on tests")
+    words = shlex.split(typed_line(log))
+    assert words[:2] == ["claude", "--session-id"] and re.fullmatch(UUID, words[2])
+    assert words[3:] == flags + ["Workspace autoflow-sandbox, issue #4. focus on tests"]
+
+
+async def test_start_run_on_the_workspaces_model_and_effort_with_its_token(tmp_path, monkeypatch):
+    base = tmp_path / "base"
+    workspace(base, "autoflow-sandbox", "Munsik-Park/autoflow-sandbox")
+    token(base / "autoflow-sandbox", "github_pat_abc\n")
+    copy_coordination(base / "autoflow-sandbox")
+    clone = coordinator_clone(tmp_path, base)
+    log = fake_tmux(tmp_path, monkeypatch)
+    await start_run(clone, "Munsik-Park/autoflow-sandbox", 4)
+    calls = log.read_text()
+    assert (f"GH_TOKEN=$(cat {base}/autoflow-sandbox/gh-token) claude --session-id {session_id(calls.splitlines())} "
+            "--model claude-opus-5-5 --effort medium 'Workspace autoflow-sandbox, issue #4.'") in calls
+
+
+@pytest.mark.parametrize("content, message", [
+    ("{", "cannot be read as JSON"),
+    ('["medium"]', "not a JSON object"),
+    ('{"model": ""}', "model is not one word"),
+    ('{"model": 5}', "model is not one word"),
+    ('{"model": "claude opus"}', "model is not one word"),
+    ('{"model": "opus\\u0015"}', "model is not one word"),
+    ('{"effort": "ultra"}', "effort ultra is not one of low medium high xhigh max"),
+    ('{"effort": "Medium"}', "effort Medium is not one of"),
+])
+async def test_start_run_opens_nothing_with_a_coordination_json_it_cannot_use(tmp_path, monkeypatch, content, message):
+    base = tmp_path / "base"
+    workspace(base, "autoflow-sandbox", "Munsik-Park/autoflow-sandbox")
+    (base / "autoflow-sandbox" / "coordination.json").write_text(content)
+    clone = coordinator_clone(tmp_path, base)
+    log = fake_tmux(tmp_path, monkeypatch)
+    with pytest.raises(StartError, match=re.escape(message)) as e:
+        await start_run(clone, "Munsik-Park/autoflow-sandbox", 4)
+    assert str(base / "autoflow-sandbox" / "coordination.json") in str(e.value)
+    assert not log.exists()
